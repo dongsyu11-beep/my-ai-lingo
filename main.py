@@ -10,15 +10,17 @@ from google.genai import types
 app = FastAPI(title="AI Lingo")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin1234")
 DB_FILE = "lingo.db"
 TW_TZ = timezone(timedelta(hours=8))
 
-TOPICS = [
-    "咖啡廳與餐廳點餐", "機場報到與海關詢問", "飯店入住與客房服務", "問路與搭乘大眾運輸",
-    "超商與百貨購物結帳", "天氣與季節聊天", "興趣愛好與週末計畫", "職場辦公室日常對話",
-    "醫院掛號與身體不適表達", "緊急求助與遺失物品", "時間、日期與約會安排", "情緒感受與讚美他人",
-    "銀行換匯與郵局寄件", "網路科技與手機操作", "文化習俗與節日祝福"
+SCENARIOS = [
+    "在咖啡廳點冰美式與甜點", "在機場櫃檯辦理行李託運", "在飯店詢問早餐時間與Wi-Fi密碼",
+    "在捷運站詢問怎麼轉車", "在便利商店結帳與加熱食物", "在餐廳請服務生推薦招牌菜並結帳",
+    "在服飾店詢問是否有其他尺寸或顏色", "在藥局向藥師描述頭痛或感冒症狀", "在辦公室向同事借用文具或討論會議",
+    "在銀行櫃檯辦理外幣兌換", "在超市尋找牛奶、麵包與生鮮區", "在計程車上告訴司機目的地與路線",
+    "在電影院購買兩張晚場電影票", "在郵局寄送國際包裹", "在健身房詢問教練器材使用方式",
+    "向路人詢問附近的洗手間或提款機", "跟朋友討論週末要去爬山還是看展", "在手機行詢問預付卡與網路方案",
+    "在圖書館辦理借書證與查詢書籍", "在麵包店詢問剛出爐的麵包口味"
 ]
 
 def get_now_str():
@@ -87,7 +89,7 @@ button { width: 100%; padding: 12px; margin-top: 10px; border: none; border-radi
 .btn-yellow { background: #ffc800; color: #4b4b4b; box-shadow: 0 4px 0 #e5b400; }
 .stats-bar { display: flex; justify-content: space-between; background: white; padding: 12px 16px; border-radius: 14px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); font-weight: bold; font-size: 15px; }
 .stat-streak { color: #ff9600; } .stat-energy { color: #1cb0f6; } .stat-xp { color: #58cc02; }
-.topic-badge { display: inline-block; background: #e0f2fe; color: #0284c7; padding: 4px 10px; border-radius: 20px; font-size: 13px; font-weight: bold; margin-bottom: 8px; }
+.topic-badge { display: inline-block; background: #e0f2fe; color: #0284c7; padding: 4px 12px; border-radius: 20px; font-size: 13px; font-weight: bold; margin-bottom: 10px; }
 .opt-btn { background: #fff; color: #333; border: 2px solid #e2e8f0; box-shadow: 0 3px 0 #e2e8f0; text-align: left; padding: 14px; margin-top: 10px; }
 .opt-correct { background: #d7ffb8 !important; border-color: #58cc02 !important; color: #46a302 !important; }
 .opt-wrong { background: #ffdfe0 !important; border-color: #ff4b4b !important; color: #ea2b2b !important; }
@@ -171,7 +173,7 @@ async function loadQuestion() {
     if (!res.ok) { alert(data.detail); return; }
     updateUI(data.user); answered = false; currentWord = data.quiz.target_phrase; correctIndex = data.quiz.answer_index;
     document.getElementById("quiz-area").classList.remove("hidden");
-    document.getElementById("q-topic").innerText = "🎯 主題：" + data.quiz.topic;
+    document.getElementById("q-topic").innerText = "🎯 情境：" + data.quiz.topic;
     document.getElementById("q-text").innerText = data.quiz.question;
     document.getElementById("q-target").innerText = currentWord;
     const optBox = document.getElementById("options-box"); optBox.innerHTML = "";
@@ -188,7 +190,6 @@ async function checkAnswer(idx, btnElement, explanation) {
         btnElement.classList.add("opt-correct"); comboCount++; fb.style.color = "#46a302";
         fb.innerText = "🎉 答對了！+15 XP" + (comboCount % 3 === 0 ? "（🔥 3連擊獎勵：+1 能量！）" : "") + " ｜ " + explanation;
     } else {
-        btnElement.classList.add("opt-wrong"); comboCount = 0; fb.style.color = "#ea2b2b";
 
 def get_user_by_token(token: str):
     if not token:
@@ -248,40 +249,41 @@ async def generate_quiz(req: QuizReq, authorization: str = Header(None)):
     if user["energy"] <= 0:
         raise HTTPException(status_code=400, detail="⚡ 能量已耗盡！請使用 XP 兌換能量後繼續闖關。")
 
-    topic = random.choice(TOPICS)
+    scenario = random.choice(SCENARIOS)
+    seed_num = random.randint(1000, 9999)
     past_items = [x for x in user["history"].split("|") if x]
-    avoid_text = f"絕對禁止出現以下考過的句子：{', '.join(past_items)}" if past_items else ""
+    avoid_text = f"禁止重複以下句子：{', '.join(past_items)}" if past_items else ""
 
-    prompt = f"""你是一位專業外語老師。請針對情境主題「{topic}」，出一題實用的「{req.language}」生活對話短句選擇題。
-嚴格規定：
-1. 絕對禁止出「謝謝、不客氣、你好、再見、Thank you、Hello」這類打招呼或感謝用語！必須是具體的動作、詢問、點餐、買東西或解決問題的實用句子。
+    prompt = f"""[隨機編號:{seed_num}] 你是外語老師，請針對「{scenario}」這個具體生活場景，出一題實用的「{req.language}」對話句子選擇題。
+嚴格要求：
+1. 絕對禁止出現「謝謝、不客氣、你好、再見、Thank you、Hello」等打招呼或感謝用語！必須是具體動作、點餐、詢問價格、找路或請求協助的句子。
 2. {avoid_text}
-3. 嚴格只回傳純 JSON 格式（不要 markdown 標記）：
-{{"question": "請選出這句話的正確中文意思：", "target_phrase": "外語短句", "correct_answer": "正確中文翻譯", "wrong_answers": ["錯誤選項1", "錯誤選項2", "錯誤選項3"], "explanation": "簡短中文解析"}}"""
+3. 必須輸出 JSON 格式，包含以下 5 個欄位：question, target_phrase, correct_answer, wrong_answers (陣列含3個錯誤選項), explanation。"""
 
     try:
         res = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=prompt,
-            config=types.GenerateContentConfig(temperature=1.2)
+            config=types.GenerateContentConfig(
+                temperature=1.3,
+                response_mime_type="application/json"
+            )
         )
-        raw = res.text.strip().replace("```json", "").replace("```", "").strip()
-        raw_data = json.loads(raw)
-
+        raw_data = json.loads(res.text.strip())
         all_opts = [raw_data["correct_answer"]] + raw_data["wrong_answers"][:3]
         random.shuffle(all_opts)
         ans_idx = all_opts.index(raw_data["correct_answer"])
 
         quiz_data = {
-            "topic": topic,
-            "question": raw_data["question"],
+            "topic": scenario,
+            "question": raw_data.get("question", "請選出這句話的正確中文意思："),
             "target_phrase": raw_data["target_phrase"],
             "options": all_opts,
             "answer_index": ans_idx,
-            "explanation": raw_data["explanation"]
+            "explanation": raw_data.get("explanation", "")
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"AI 出題失敗，請重試 ({str(e)})")
+        raise HTTPException(status_code=500, detail=f"AI 出題失敗，請重試: {str(e)}")
 
     past_items.append(quiz_data["target_phrase"])
     new_history = "|".join(past_items[-20:])
