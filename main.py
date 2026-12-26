@@ -1,4 +1,4 @@
-import os, sqlite3, hashlib, secrets, json
+import os, sqlite3, hashlib, secrets, json, random
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +13,13 @@ client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin1234")
 DB_FILE = "lingo.db"
 TW_TZ = timezone(timedelta(hours=8))
+
+TOPICS = [
+    "咖啡廳與餐廳點餐", "機場報到與海關詢問", "飯店入住與客房服務", "問路與搭乘大眾運輸",
+    "超商與百貨購物結帳", "天氣與季節聊天", "興趣愛好與週末計畫", "職場辦公室日常對話",
+    "醫院掛號與身體不適表達", "緊急求助與遺失物品", "時間、日期與約會安排", "情緒感受與讚美他人",
+    "銀行換匯與郵局寄件", "網路科技與手機操作", "文化習俗與節日祝福"
+]
 
 def get_now_str():
     return datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -34,8 +41,13 @@ def init_db():
         xp INTEGER DEFAULT 0,
         streak INTEGER DEFAULT 0,
         last_active_date TEXT DEFAULT '',
+        history TEXT DEFAULT '',
         created_at TEXT
     )""")
+    try:
+        c.execute("ALTER TABLE users ADD COLUMN history TEXT DEFAULT ''")
+    except Exception:
+        pass
     conn.commit()
     conn.close()
 
@@ -59,10 +71,6 @@ class ExchangeReq(BaseModel):
     cost_xp: int
     gain_energy: int
 
-class AdminReq(BaseModel):
-    admin_password: str
-    target_username: str = ""
-
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="zh-TW">
 <head>
@@ -79,6 +87,7 @@ button { width: 100%; padding: 12px; margin-top: 10px; border: none; border-radi
 .btn-yellow { background: #ffc800; color: #4b4b4b; box-shadow: 0 4px 0 #e5b400; }
 .stats-bar { display: flex; justify-content: space-between; background: white; padding: 12px 16px; border-radius: 14px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); font-weight: bold; font-size: 15px; }
 .stat-streak { color: #ff9600; } .stat-energy { color: #1cb0f6; } .stat-xp { color: #58cc02; }
+.topic-badge { display: inline-block; background: #e0f2fe; color: #0284c7; padding: 4px 10px; border-radius: 20px; font-size: 13px; font-weight: bold; margin-bottom: 8px; }
 .opt-btn { background: #fff; color: #333; border: 2px solid #e2e8f0; box-shadow: 0 3px 0 #e2e8f0; text-align: left; padding: 14px; margin-top: 10px; }
 .opt-correct { background: #d7ffb8 !important; border-color: #58cc02 !important; color: #46a302 !important; }
 .opt-wrong { background: #ffdfe0 !important; border-color: #ff4b4b !important; color: #ea2b2b !important; }
@@ -115,6 +124,7 @@ button { width: 100%; padding: 12px; margin-top: 10px; border: none; border-radi
         <button id="next-btn" class="btn-green" onclick="loadQuestion()">⚡ 消耗 1 能量開始出題</button>
         <button class="btn-yellow" onclick="exchangeEnergy()">🔄 兌換能量（花費 30 XP 換 +5 能量）</button>
         <div id="quiz-area" class="hidden" style="margin-top:20px; border-top:2px dashed #e2e8f0; padding-top:15px;">
+            <div id="q-topic" class="topic-badge">情境主題</div>
             <div style="font-size:18px; font-weight:bold; margin-bottom:10px;">
                 <span id="q-text">題目載入中...</span>
                 <button class="speak-btn" onclick="speakWord()">🔊 發音</button>
@@ -152,7 +162,7 @@ async function syncProfile() {
     updateUI(await res.json());
 }
 async function loadQuestion() {
-    const btn = document.getElementById("next-btn"); btn.disabled = true; btn.innerText = "AI 老師出題中...";
+    const btn = document.getElementById("next-btn"); btn.disabled = true; btn.innerText = "AI 老師出新題中...";
     document.getElementById("feedback-box").innerText = "";
     const res = await fetch("/quiz", { method: "POST", headers: {"Content-Type":"application/json", "Authorization": localStorage.getItem("lingo_token")}, body: JSON.stringify({ language: document.getElementById("lang-select").value }) });
     const data = await res.json();
@@ -161,6 +171,7 @@ async function loadQuestion() {
     if (!res.ok) { alert(data.detail); return; }
     updateUI(data.user); answered = false; currentWord = data.quiz.target_phrase; correctIndex = data.quiz.answer_index;
     document.getElementById("quiz-area").classList.remove("hidden");
+    document.getElementById("q-topic").innerText = "🎯 主題：" + data.quiz.topic;
     document.getElementById("q-text").innerText = data.quiz.question;
     document.getElementById("q-target").innerText = currentWord;
     const optBox = document.getElementById("options-box"); optBox.innerHTML = "";
@@ -178,37 +189,17 @@ async function checkAnswer(idx, btnElement, explanation) {
         fb.innerText = "🎉 答對了！+15 XP" + (comboCount % 3 === 0 ? "（🔥 3連擊獎勵：+1 能量！）" : "") + " ｜ " + explanation;
     } else {
         btnElement.classList.add("opt-wrong"); comboCount = 0; fb.style.color = "#ea2b2b";
-        fb.innerText = "❌ 答錯囉！正確答案是第 " + (correctIndex + 1) + " 項 ｜ " + explanation;
-    }
-    const res = await fetch("/answer", { method: "POST", headers: {"Content-Type":"application/json", "Authorization": localStorage.getItem("lingo_token")}, body: JSON.stringify({ correct: isCorrect, combo: comboCount }) });
-    if (res.ok) updateUI(await res.json());
-}
-async function exchangeEnergy() {
-    const res = await fetch("/exchange", { method: "POST", headers: {"Content-Type":"application/json", "Authorization": localStorage.getItem("lingo_token")}, body: JSON.stringify({ cost_xp: 30, gain_energy: 5 }) });
-    const data = await res.json();
-    if (!res.ok) { alert(data.detail); return; }
-    alert("⚡ 兌換成功！已補充 5 點能量！"); updateUI(data);
-}
-function speakWord() {
-    if (!currentWord) return;
-    const u = new SpeechSynthesisUtterance(currentWord), lang = document.getElementById("lang-select").value;
-    u.lang = lang === "日文" ? "ja-JP" : (lang === "韓文" ? "ko-KR" : "en-US");
-    speechSynthesis.speak(u);
-}
-</script>
-</body>
-</html>"""
 def get_user_by_token(token: str):
     if not token:
         raise HTTPException(status_code=401, detail="請先登入")
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT username, energy, xp, streak, last_active_date FROM users WHERE token = ?", (token,))
+    c.execute("SELECT username, energy, xp, streak, last_active_date, history FROM users WHERE token = ?", (token,))
     row = c.fetchone()
     conn.close()
     if not row:
         raise HTTPException(status_code=401, detail="帳號無效或已被踢出")
-    return {"username": row[0], "energy": row[1], "xp": row[2], "streak": row[3], "last_active_date": row[4]}
+    return {"username": row[0], "energy": row[1], "xp": row[2], "streak": row[3], "last_active_date": row[4], "history": row[5] or ""}
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
@@ -225,7 +216,7 @@ async def register(req: AuthReq):
         conn.close()
         raise HTTPException(status_code=400, detail="帳號已存在")
     token = secrets.token_hex(16)
-    c.execute("INSERT INTO users (username, password_hash, token, energy, xp, streak, last_active_date, created_at) VALUES (?, ?, ?, 10, 0, 1, ?, ?)",
+    c.execute("INSERT INTO users (username, password_hash, token, energy, xp, streak, last_active_date, history, created_at) VALUES (?, ?, ?, 10, 0, 1, ?, '', ?)",
               (req.username, hash_password(req.password), token, get_today_str(), get_now_str()))
     conn.commit()
     conn.close()
@@ -255,17 +246,47 @@ async def generate_quiz(req: QuizReq, authorization: str = Header(None)):
     user = get_user_by_token(authorization)
     if user["energy"] <= 0:
         raise HTTPException(status_code=400, detail="⚡ 能量已耗盡！請使用 XP 兌換能量後繼續闖關。")
-    prompt = f'請出一題實用的「{req.language}」單字或短句選擇題，適合初學者。請嚴格只回傳JSON：{{"question": "請選出正確中文意思：", "target_phrase": "外語單字或短句", "options": ["選項1", "選項2", "選項3", "選項4"], "answer_index": 0, "explanation": "簡短中文解析"}}'
+
+    topic = random.choice(TOPICS)
+    past_items = [x for x in user["history"].split("|") if x]
+    avoid_text = f"絕對禁止出現以下已經考過的單字或句子：{', '.join(past_items)}" if past_items else "請避開最老套的打招呼單字（如 Hello, Thank you, Apple）。"
+
+    prompt = f"""請針對情境主題「{topic}」，出一題實用的「{req.language}」單字或短句選擇題（適合初學者到中級）。
+{avoid_text}
+請嚴格只回傳純 JSON 格式（不要包含 markdown 標記）：
+{{"question": "請選出這句話的正確中文意思：", "target_phrase": "外語單字或短句", "correct_answer": "正確中文翻譯", "wrong_answers": ["干擾選項1", "干擾選項2", "干擾選項3"], "explanation": "簡短中文解析與用法提示"}}"""
+
     try:
-        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=1.0)
+        )
         raw = res.text.strip().replace("```json", "").replace("```", "").strip()
-        quiz_data = json.loads(raw)
+        raw_data = json.loads(raw)
+
+        all_opts = [raw_data["correct_answer"]] + raw_data["wrong_answers"][:3]
+        random.shuffle(all_opts)
+        ans_idx = all_opts.index(raw_data["correct_answer"])
+
+        quiz_data = {
+            "topic": topic,
+            "question": raw_data["question"],
+            "target_phrase": raw_data["target_phrase"],
+            "options": all_opts,
+            "answer_index": ans_idx,
+            "explanation": raw_data["explanation"]
+        }
     except Exception:
-        raise HTTPException(status_code=500, detail="AI 出題失敗，請重試")
+        raise HTTPException(status_code=500, detail="AI 出題失敗，請再按一次重試")
+
+    past_items.append(quiz_data["target_phrase"])
+    new_history = "|".join(past_items[-15:])
     new_energy = user["energy"] - 1
+
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("UPDATE users SET energy = ? WHERE username = ?", (new_energy, user["username"]))
+    c.execute("UPDATE users SET energy = ?, history = ? WHERE username = ?", (new_energy, new_history, user["username"]))
     conn.commit()
     conn.close()
     user["energy"] = new_energy
