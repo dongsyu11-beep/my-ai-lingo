@@ -189,6 +189,7 @@ async function checkAnswer(idx, btnElement, explanation) {
         fb.innerText = "🎉 答對了！+15 XP" + (comboCount % 3 === 0 ? "（🔥 3連擊獎勵：+1 能量！）" : "") + " ｜ " + explanation;
     } else {
         btnElement.classList.add("opt-wrong"); comboCount = 0; fb.style.color = "#ea2b2b";
+
 def get_user_by_token(token: str):
     if not token:
         raise HTTPException(status_code=401, detail="請先登入")
@@ -249,18 +250,20 @@ async def generate_quiz(req: QuizReq, authorization: str = Header(None)):
 
     topic = random.choice(TOPICS)
     past_items = [x for x in user["history"].split("|") if x]
-    avoid_text = f"絕對禁止出現以下已經考過的單字或句子：{', '.join(past_items)}" if past_items else "請避開最老套的打招呼單字（如 Hello, Thank you, Apple）。"
+    avoid_text = f"絕對禁止出現以下考過的句子：{', '.join(past_items)}" if past_items else ""
 
-    prompt = f"""請針對情境主題「{topic}」，出一題實用的「{req.language}」單字或短句選擇題（適合初學者到中級）。
-{avoid_text}
-請嚴格只回傳純 JSON 格式（不要包含 markdown 標記）：
-{{"question": "請選出這句話的正確中文意思：", "target_phrase": "外語單字或短句", "correct_answer": "正確中文翻譯", "wrong_answers": ["干擾選項1", "干擾選項2", "干擾選項3"], "explanation": "簡短中文解析與用法提示"}}"""
+    prompt = f"""你是一位專業外語老師。請針對情境主題「{topic}」，出一題實用的「{req.language}」生活對話短句選擇題。
+嚴格規定：
+1. 絕對禁止出「謝謝、不客氣、你好、再見、Thank you、Hello」這類打招呼或感謝用語！必須是具體的動作、詢問、點餐、買東西或解決問題的實用句子。
+2. {avoid_text}
+3. 嚴格只回傳純 JSON 格式（不要 markdown 標記）：
+{{"question": "請選出這句話的正確中文意思：", "target_phrase": "外語短句", "correct_answer": "正確中文翻譯", "wrong_answers": ["錯誤選項1", "錯誤選項2", "錯誤選項3"], "explanation": "簡短中文解析"}}"""
 
     try:
         res = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=prompt,
-            config=types.GenerateContentConfig(temperature=1.0)
+            config=types.GenerateContentConfig(temperature=1.2)
         )
         raw = res.text.strip().replace("```json", "").replace("```", "").strip()
         raw_data = json.loads(raw)
@@ -277,11 +280,11 @@ async def generate_quiz(req: QuizReq, authorization: str = Header(None)):
             "answer_index": ans_idx,
             "explanation": raw_data["explanation"]
         }
-    except Exception:
-        raise HTTPException(status_code=500, detail="AI 出題失敗，請再按一次重試")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"AI 出題失敗，請重試 ({str(e)})")
 
     past_items.append(quiz_data["target_phrase"])
-    new_history = "|".join(past_items[-15:])
+    new_history = "|".join(past_items[-20:])
     new_energy = user["energy"] - 1
 
     conn = sqlite3.connect(DB_FILE)
